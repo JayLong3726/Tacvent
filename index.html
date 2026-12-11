@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101619">
+    <link rel="icon" href="data:,">
+    <title>Tacvent — Compartment Fire Lab</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Tacvent home">
+          <span class="brand-mark">T</span>
+          <span>TACVENT <small>COMPARTMENT FIRE LAB</small></span>
+        </a>
+        <div class="scenario-head">
+          <span class="eyebrow">LIVE SCENARIO</span>
+          <strong id="scenario-title">Two-storey semi-detached</strong>
+          <span id="scenario-subtitle">Domestic fire · Living room</span>
+        </div>
+        <div class="top-actions">
+          <span class="model-badge"><i></i> ZONE MODEL · EDUCATIONAL</span>
+          <button class="icon-button" id="fullscreen-button" title="Toggle full screen" aria-label="Toggle full screen">⛶</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="simulation-column" aria-label="Simulation workspace">
+          <div class="toolbar">
+            <label class="scenario-picker">
+              <span class="eyebrow">BUILDING</span>
+              <select id="building-select" aria-label="Building layout"></select>
+            </label>
+            <div class="segmented" role="group" aria-label="View mode">
+              <button class="view-button active" data-view="plan">PLAN</button>
+              <button class="view-button" data-view="section">SECTION</button>
+              <button class="view-button" data-view="building">BUILDING</button>
+            </div>
+            <label class="floor-picker">
+              <span class="eyebrow">FLOOR</span>
+              <select id="floor-select" aria-label="Selected floor"></select>
+            </label>
+          </div>
+
+          <div class="viewport-wrap">
+            <canvas id="simulation-canvas" aria-label="Interactive building simulation. Select a room, door, or window."></canvas>
+            <div class="canvas-topline">
+              <span id="view-title">GROUND FLOOR · TACTICAL PLAN</span>
+              <span id="clock-readout">00:00</span>
+            </div>
+            <div class="canvas-legend" id="canvas-legend">
+              <span><i class="legend-fire"></i> FIRE</span>
+              <span><i class="legend-inlet"></i> INLET</span>
+              <span><i class="legend-exhaust"></i> EXHAUST</span>
+            </div>
+            <div class="canvas-scale"><span></span> 1 m</div>
+            <div class="canvas-hint">Select a room · Click a door or window to change its state</div>
+            <div class="canvas-focus" id="canvas-focus" aria-live="polite"></div>
+          </div>
+
+          <div class="visual-toolbar">
+            <div class="visual-label"><span class="eyebrow">OVERLAYS</span><span class="muted">Same simulation state</span></div>
+            <div class="overlay-list">
+              <label><input type="checkbox" data-overlay="smoke" checked><span class="swatch smoke-swatch"></span>Smoke</label>
+              <label><input type="checkbox" data-overlay="airflow" checked><span class="swatch airflow-swatch"></span>Airflow</label>
+              <label><input type="checkbox" data-overlay="thermal"><span class="swatch thermal-swatch"></span>Thermal</label>
+              <label><input type="checkbox" data-overlay="pressure"><span class="swatch pressure-swatch"></span>Pressure</label>
+              <label><input type="checkbox" data-overlay="oxygen"><span class="swatch oxygen-swatch"></span>O₂</label>
+              <label><input type="checkbox" data-overlay="water"><span class="swatch water-swatch"></span>Water vapour</label>
+              <label><input type="checkbox" data-overlay="tic"><span class="swatch tic-swatch"></span>Simulated TIC</label>
+            </div>
+            <label class="intensity-control"><span>VISUAL INTENSITY</span><input id="visual-intensity" type="range" min="0.35" max="1.8" step="0.05" value="1"><b id="intensity-value">1.0×</b></label>
+          </div>
+
+          <div class="bottom-row">
+            <section class="timeline-card">
+              <div class="panel-heading">
+                <div><span class="eyebrow">EVENT TIMELINE</span><h2>Simulation log</h2></div>
+                <button class="text-button" id="clear-log">CLEAR</button>
+              </div>
+              <ol id="event-log" class="event-log" aria-live="polite"></ol>
+            </section>
+            <section class="chart-card">
+              <div class="panel-heading">
+                <div><span class="eyebrow">LIVE TREND · SELECTED COMPARTMENT</span><h2>Gas temperature</h2></div>
+                  <span><span class="chart-key"><i></i> Upper</span> <span class="chart-key chart-key-lower"><i></i> Lower</span></span>
+              </div>
+              <canvas id="temperature-chart" aria-label="Historical upper layer temperature graph"></canvas>
+            </section>
+          </div>
+        </section>
+
+        <aside class="control-rail" aria-label="Simulation controls">
+          <section class="run-card">
+            <div class="run-state"><span class="live-dot" id="run-dot"></span><span id="run-state">SIMULATION PAUSED</span></div>
+            <div class="run-actions">
+              <button id="run-button" class="primary-button"><span id="run-icon">▶</span> <span id="run-label">START</span></button>
+              <button id="reset-button" class="quiet-button" title="Reset scenario">↺</button>
+              <label class="speed-picker"><span>SPEED</span><select id="speed-select" aria-label="Simulation speed"><option value="1">1×</option><option value="2">2×</option><option value="5">5×</option><option value="10">10×</option></select></label>
+            </div>
+            <div class="run-progress"><span id="time-progress"></span></div>
+            <div class="readout-pair"><span>SIM TIME</span><b id="sim-time">00:00</b><span>STEP</span><b>0.5 s</b></div>
+          </section>
+
+          <section class="control-section">
+            <div class="section-title"><span class="section-icon fire-icon">✳</span><div><span class="eyebrow">FIRE &amp; FUEL</span><h2>Compartment conditions</h2></div></div>
+            <div class="selected-room"><span id="selected-room">Living room · Ground</span><span id="fire-status" class="status-pill active">BURNING</span></div>
+            <div class="control-inline">
+              <button class="small-button danger-button" id="ignite-button">IGNITE SELECTED</button>
+              <label class="compact-toggle"><input type="checkbox" id="fire-toggle" checked><span>Fire active</span></label>
+            </div>
+            <div class="fuel-readout"><span>Available fuel</span><b id="fuel-readout">78 kg</b></div>
+            <div class="meter"><span id="fuel-meter"></span></div>
+          </section>
+
+          <section class="control-section">
+            <div class="section-title"><span class="section-icon fan-icon">◉</span><div><span class="eyebrow">MECHANICAL VENTILATION</span><h2>MT236 EASY POW'AIR</h2></div><label class="switch"><input type="checkbox" id="fan-toggle"><span></span></label></div>
+            <div class="fan-state"><span id="fan-status">Fan off</span><span class="approx-tag">APPROXIMATION</span></div>
+            <label class="range-row"><span>Accelerator <b id="fan-setting-readout">60%</b></span><input id="fan-setting" type="range" min="20" max="100" step="5" value="60"></label>
+            <label class="range-row"><span>Fan angle <b id="fan-angle-readout">0°</b></span><input id="fan-angle" type="range" min="-45" max="45" step="5" value="0"></label>
+            <label class="range-row"><span>Distance from inlet <b id="fan-distance-readout">1.0 m</b></span><input id="fan-distance" type="range" min="0.5" max="3.5" step="0.25" value="1"></label>
+            <label class="select-row"><span>Positioned at</span><select id="fan-room"></select></label>
+            <p class="micro-copy" id="fan-effect">No powered inlet. Openings and wind drive exchange.</p>
+          </section>
+
+          <section class="control-section">
+            <div class="section-title"><span class="section-icon vent-icon">⇄</span><div><span class="eyebrow">OPENINGS &amp; WIND</span><h2>Ventilation decisions</h2></div></div>
+            <label class="range-row"><span>Wind speed <b id="wind-readout">0 m/s</b></span><input id="wind-speed" type="range" min="0" max="12" step="1" value="0"></label>
+            <label class="select-row"><span>Wind direction</span><select id="wind-direction"><option value="0">North → South</option><option value="90">East → West</option><option value="180">South → North</option><option value="270">West → East</option></select></label>
+            <div class="opening-list" id="opening-list"></div>
+          </section>
+
+          <section class="control-section">
+            <div class="section-title"><span class="section-icon water-icon">◌</span><div><span class="eyebrow">WATER APPLICATION</span><h2>Cooling &amp; suppression</h2></div></div>
+            <label class="range-row"><span>Application rate <b id="water-readout">0 L/min</b></span><input id="water-rate" type="range" min="0" max="400" step="20" value="0"></label>
+            <label class="select-row"><span>Application to</span><select id="water-target"><option value="selected">Selected compartment</option><option value="external">External application</option></select></label>
+            <button class="small-button water-button" id="apply-water">APPLY WATER</button>
+          </section>
+
+          <details class="measurement-panel" open>
+            <summary><span class="eyebrow">LIVE MEASUREMENTS</span><span class="collapse-mark">−</span></summary>
+            <div class="measurement-grid">
+              <div class="measurement"><span>Upper gas</span><b id="measure-upper">—</b></div>
+              <div class="measurement"><span>Lower gas</span><b id="measure-lower">—</b></div>
+              <div class="measurement"><span>Oxygen</span><b id="measure-oxygen">—</b></div>
+              <div class="measurement"><span>Smoke layer</span><b id="measure-layer">—</b></div>
+              <div class="measurement"><span>Pressure</span><b id="measure-pressure">—</b></div>
+              <div class="measurement"><span>Flow rate</span><b id="measure-flow">—</b></div>
+              <div class="measurement"><span>Inlet / exhaust</span><b id="measure-inlet-exhaust">—</b></div>
+              <div class="measurement"><span>Heat release</span><b id="measure-hrr">—</b></div>
+              <div class="measurement"><span>Surface / TIC</span><b id="measure-surface">—</b></div>
+              <div class="measurement"><span>Water vapour</span><b id="measure-vapour">—</b></div>
+              <div class="measurement"><span>Smoke filled¹</span><b id="measure-filled">—</b></div>
+              <div class="measurement"><span>Smoke cleared²</span><b id="measure-cleared">—</b></div>
+            </div>
+            <p class="measurement-note">¹ Smoke inventory normalized to 0.01 kg/m³ of room volume. ² Net change since you captured this room's baseline.</p>
+            <button class="small-button baseline-button" id="set-smoke-baseline">SET ROOM + BUILDING BASELINES</button>
+            <div class="measurement-subhead">BUILDING-WIDE · VOLUME-WEIGHTED / TOTAL</div>
+            <div class="measurement-grid">
+              <div class="measurement"><span>Upper / lower gas</span><b id="measure-building-gases">—</b></div>
+              <div class="measurement"><span>Average surface</span><b id="measure-building-surface">—</b></div>
+              <div class="measurement"><span>Oxygen</span><b id="measure-building-o2">—</b></div>
+              <div class="measurement"><span>Smoke layer</span><b id="measure-building-layer">—</b></div>
+              <div class="measurement"><span>Relative pressure</span><b id="measure-building-pressure">—</b></div>
+              <div class="measurement"><span>Inlet / exhaust</span><b id="measure-building-flow">—</b></div>
+              <div class="measurement"><span>Heat release</span><b id="measure-building-hrr">—</b></div>
+              <div class="measurement"><span>Smoke inventory</span><b id="measure-building-smoke">—</b></div>
+              <div class="measurement"><span>Fuel remaining</span><b id="measure-building-fuel">—</b></div>
+              <div class="measurement"><span>Water vapour</span><b id="measure-building-vapour">—</b></div>
+              <div class="measurement"><span>Smoke cleared²</span><b id="measure-building-cleared">—</b></div>
+            </div>
+          </details>
+
+          <section class="phase-panel">
+            <div class="panel-heading compact-heading"><div><span class="eyebrow">TACTICAL VENTILATION</span><h2>Decision phase</h2></div></div>
+            <div class="phase-tabs" role="group" aria-label="Tactical ventilation phase">
+              <button class="phase-tab active" data-phase="1">PHASE 1</button><button class="phase-tab" data-phase="2">PHASE 2</button><button class="phase-tab" data-phase="3">PHASE 3</button>
+            </div>
+            <p id="phase-copy">Phase labels are retained as a training selector only. Service-specific procedures have not been supplied and are not encoded.</p>
+          </section>
+        </aside>
+      </main>
+      <footer class="app-footer"><span>TRAINING / RESEARCH PROTOTYPE · NOT FOR OPERATIONAL FIREGROUND PREDICTION</span><span>Model assumptions <a href="./RESEARCH.md"> &amp; research register ↗</a></span></footer>
+    </div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
