@@ -38,6 +38,11 @@
               <button class="view-button" data-view="section">SECTION</button>
               <button class="view-button" data-view="building">BUILDING</button>
             </div>
+            <div class="placement-tools" role="group" aria-label="Canvas interaction">
+              <button class="placement-button active" data-placement="select">SELECT</button>
+              <button class="placement-button" data-placement="fire">PLACE FIRE</button>
+              <button class="placement-button" data-placement="fan">PLACE FAN</button>
+            </div>
             <label class="floor-picker">
               <span class="eyebrow">FLOOR</span>
               <select id="floor-select" aria-label="Selected floor"></select>
@@ -56,7 +61,7 @@
               <span><i class="legend-exhaust"></i> EXHAUST</span>
             </div>
             <div class="canvas-scale"><span></span> 1 m</div>
-            <div class="canvas-hint">Select a room · Click a door or window to change its state</div>
+            <div class="canvas-hint" id="canvas-hint">Select a room · Click a door or window to change its state</div>
             <div class="canvas-focus" id="canvas-focus" aria-live="polite"></div>
           </div>
 
@@ -107,6 +112,7 @@
           <section class="control-section">
             <div class="section-title"><span class="section-icon fire-icon">✳</span><div><span class="eyebrow">FIRE &amp; FUEL</span><h2>Compartment conditions</h2></div></div>
             <div class="selected-room"><span id="selected-room">Living room · Ground</span><span id="fire-status" class="status-pill active">BURNING</span></div>
+            <div class="fire-location" id="fire-location">Fire position · Living room</div>
             <div class="control-inline">
               <button class="small-button danger-button" id="ignite-button">IGNITE SELECTED</button>
               <label class="compact-toggle"><input type="checkbox" id="fire-toggle" checked><span>Fire active</span></label>
@@ -121,7 +127,8 @@
             <label class="range-row"><span>Accelerator <b id="fan-setting-readout">60%</b></span><input id="fan-setting" type="range" min="20" max="100" step="5" value="60"></label>
             <label class="range-row"><span>Fan angle <b id="fan-angle-readout">0°</b></span><input id="fan-angle" type="range" min="-45" max="45" step="5" value="0"></label>
             <label class="range-row"><span>Distance from inlet <b id="fan-distance-readout">1.0 m</b></span><input id="fan-distance" type="range" min="0.5" max="3.5" step="0.25" value="1"></label>
-            <label class="select-row"><span>Positioned at</span><select id="fan-room"></select></label>
+            <label class="select-row"><span>Room</span><select id="fan-room"></select></label>
+            <p class="fan-position" id="fan-position">Place the fan on the plan with PLACE FAN.</p>
             <p class="micro-copy" id="fan-effect">No powered inlet. Openings and wind drive exchange.</p>
           </section>
 
@@ -135,8 +142,9 @@
           <section class="control-section">
             <div class="section-title"><span class="section-icon water-icon">◌</span><div><span class="eyebrow">WATER APPLICATION</span><h2>Cooling &amp; suppression</h2></div></div>
             <label class="range-row"><span>Application rate <b id="water-readout">0 L/min</b></span><input id="water-rate" type="range" min="0" max="400" step="20" value="0"></label>
-            <label class="select-row"><span>Application to</span><select id="water-target"><option value="selected">Selected compartment</option><option value="external">External application</option></select></label>
-            <button class="small-button water-button" id="apply-water">APPLY WATER</button>
+            <label class="select-row"><span>Application to</span><select id="water-target"><option value="selected">Internal · gas + surfaces</option><option value="external">External · exposed face</option></select></label>
+            <button class="small-button water-button" id="apply-water">APPLY 3 s PULSE</button>
+            <p class="micro-copy">External cooling acts on the exposed surface; interior gas effects are limited. Water pulse advances with simulation time.</p>
           </section>
 
           <details class="measurement-panel" open>
@@ -152,6 +160,7 @@
               <div class="measurement"><span>Heat release</span><b id="measure-hrr">—</b></div>
               <div class="measurement"><span>Surface / TIC</span><b id="measure-surface">—</b></div>
               <div class="measurement"><span>Water vapour</span><b id="measure-vapour">—</b></div>
+              <div class="measurement"><span>Retained / exterior water</span><b id="measure-water-retained">—</b></div>
               <div class="measurement"><span>Smoke filled¹</span><b id="measure-filled">—</b></div>
               <div class="measurement"><span>Smoke cleared²</span><b id="measure-cleared">—</b></div>
             </div>

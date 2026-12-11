@@ -30,6 +30,7 @@ const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
 const safe = (x, fallback = 0) => Number.isFinite(x) ? x : fallback;
 const wallProperties = (room) => WALL_PROPERTIES[room.material] ?? WALL_PROPERTIES.plasterboard;
 const fuelProperties = (room) => FUEL_PROPERTIES[room.fuelType] ?? FUEL_PROPERTIES.mixed;
+const DISCHARGE_COEFFICIENT = 0.65;
 
 function openingArea(opening) {
   if (opening.type === 'leak') return opening.areaM2;
@@ -45,13 +46,16 @@ function makeCompartment(definition) {
     upperK: MODEL.ambientK + (definition.ignition ? 70 : 0),
     lowerK: MODEL.ambientK + (definition.ignition ? 26 : 0),
     surfaceK: MODEL.ambientK + (definition.ignition ? 15 : 0),
+    exteriorSurfaceK: MODEL.ambientK,
     oxygenKg: volume * MODEL.airDensityKgM3 * MODEL.ambientOxygenMassFraction,
     smokeKg: 0,
     waterVapourKg: 0,
     waterRetainedKg: 0,
+    exteriorWaterKg: 0,
     pressurePa: 0,
     flowM3s: 0,
     fireActive: definition.ignition,
+    firePoint: definition.ignition ? { x: 0.46, y: 0.57 } : null,
     hrrW: definition.ignition ? 320_000 : 0,
     burnRateKgS: definition.ignition ? 0.02 : 0,
     smokeBaselineKg: 0,
@@ -68,7 +72,7 @@ export function createSimulation(building, wind = { speed: 0, direction: 0 }) {
     elapsedSeconds: 0,
     paused: true,
     wind: { ...wind },
-    fan: { enabled: false, setting: 60, angle: 0, distanceM: 1, roomId: compartments.find((c) => c.floor === 0)?.id },
+    fan: { enabled: false, setting: 60, angle: 0, distanceM: 1, roomId: compartments.find((c) => c.floor === 0)?.id, point: { x: 0.1, y: 0.9 } },
     selectedRoomId: compartments.find((c) => c.floor === 0)?.id,
     lastFlows: [],
     log: [],
@@ -86,7 +90,7 @@ export function selectedCompartment(sim) {
   return sim.compartments.find((item) => item.id === sim.selectedRoomId) ?? sim.compartments[0];
 }
 
-function fanSourceFlow(sim) {
+export function fanSourceFlow(sim) {
   const angleFactor = Math.max(0.35, Math.cos(Number(sim.fan.angle) * Math.PI / 180));
   const distanceFactor = 1 / (1 + Math.max(0, Number(sim.fan.distanceM) || 0) * 0.09);
   return (1.4 + (sim.fan.setting / 100) * 2.4) * angleFactor * distanceFactor;
@@ -100,14 +104,19 @@ function effectiveConductance(opening, sim) {
   const tempA = roomA ? (roomA.upperK + roomA.lowerK) / 2 : MODEL.ambientK;
   const tempB = roomB ? (roomB.upperK + roomB.lowerK) / 2 : MODEL.ambientK;
   const height = opening.type === 'stair' ? 3.5 : 2;
-  const buoyancyPa = clamp((tempA - tempB) * 0.035 * height, -32, 32);
+  const densityA = 101_325 / (287.05 * tempA);
+  const densityB = 101_325 / (287.05 * tempB);
+  const buoyancyPa = clamp(9.81 * height * (densityB - densityA) * 0.5, -32, 32);
   const windAngle = Number(sim.wind.direction) * Math.PI / 180;
   const sideAngle = ({ north: 0, east: Math.PI / 2, south: Math.PI, west: 3 * Math.PI / 2 })[opening.side] ?? 0;
   const windPa = sim.wind.speed ** 2 * 0.18 * Math.cos(windAngle - sideAngle);
-  return {
-    g: 0.075 * area,
-    offset: buoyancyPa + windPa
-  };
+  return { area, offset: buoyancyPa + windPa, density: (densityA + densityB) / 2 };
+}
+
+function orificeFlow(link, pressureA, pressureB) {
+  const deltaPressure = pressureA - pressureB + link.offset;
+  return Math.sign(deltaPressure) * DISCHARGE_COEFFICIENT * link.area
+    * Math.sqrt(2 * Math.abs(deltaPressure) / link.density);
 }
 
 function solvePressureNetwork(sim) {
@@ -117,40 +126,35 @@ function solvePressureNetwork(sim) {
   const sourceFlows = new Map(rooms.map((c) => [c.id, 0]));
   if (sim.fan.enabled) sourceFlows.set(sim.fan.roomId, fanSourceFlow(sim));
 
-  for (let iteration = 0; iteration < 28; iteration += 1) {
+  for (let iteration = 0; iteration < 36; iteration += 1) {
     for (const room of rooms) {
-      let numerator = sourceFlows.get(room.id) ?? 0;
-      let denominator = 0.02;
-      for (const link of links) {
-        const { opening, g, offset } = link;
-        if (g === 0) continue;
+      const connected = links.filter(({ opening, area }) => area > 0 && (opening.a === room.id || opening.b === room.id));
+      const outwardFlow = (candidatePressure) => connected.reduce((sum, link) => {
+        const { opening } = link;
         if (opening.a === room.id) {
-          if (opening.b === 'outside') {
-            numerator -= g * offset;
-            denominator += g;
-          } else {
-            numerator += g * (pressure.get(opening.b) ?? 0) - g * offset;
-            denominator += g;
-          }
-        } else if (opening.b === room.id) {
-          if (opening.a === 'outside') {
-            numerator += g * offset;
-            denominator += g;
-          } else {
-            numerator += g * (pressure.get(opening.a) ?? 0) + g * offset;
-            denominator += g;
-          }
+          const neighborPressure = opening.b === 'outside' ? 0 : pressure.get(opening.b) ?? 0;
+          return sum + orificeFlow(link, candidatePressure, neighborPressure);
         }
+        const neighborPressure = opening.a === 'outside' ? 0 : pressure.get(opening.a) ?? 0;
+        return sum - orificeFlow(link, neighborPressure, candidatePressure);
+      }, 0);
+      const requiredFlow = sourceFlows.get(room.id) ?? 0;
+      let low = -MODEL.maxPressurePa, high = MODEL.maxPressurePa;
+      for (let solve = 0; solve < 24; solve += 1) {
+        const mid = (low + high) / 2;
+        if (outwardFlow(mid) < requiredFlow) low = mid;
+        else high = mid;
       }
-      pressure.set(room.id, clamp(numerator / denominator, -MODEL.maxPressurePa, MODEL.maxPressurePa));
+      pressure.set(room.id, (low + high) / 2);
     }
   }
 
   for (const room of rooms) room.pressurePa = pressure.get(room.id) ?? 0;
-  return links.map(({ opening, g, offset }) => {
+  return links.map((link) => {
+    const { opening } = link;
     const pa = opening.a === 'outside' ? 0 : pressure.get(opening.a) ?? 0;
     const pb = opening.b === 'outside' ? 0 : pressure.get(opening.b) ?? 0;
-    const flow = g * (pa - pb + offset);
+    const flow = orificeFlow(link, pa, pb);
     return { opening, flowM3s: clamp(safe(flow), -12, 12) };
   });
 }
@@ -259,6 +263,9 @@ function heatTransfer(room, dt) {
   const surfaceCapacity = Math.max(wall.effectiveHeatCapacityJm2K * exposedArea, 20_000);
   const ambientLoss = Math.max(0, room.surfaceK - MODEL.ambientK) * wall.heatTransferWm2K * exposedArea * 0.08 * dt;
   room.surfaceK = clamp(room.surfaceK + (qToSurface - ambientLoss) / surfaceCapacity, MODEL.ambientK, 1100);
+  const throughWallEnergy = (room.surfaceK - room.exteriorSurfaceK) * wall.heatTransferWm2K * exposedArea * 0.16 * dt;
+  const exteriorLoss = Math.max(0, room.exteriorSurfaceK - MODEL.ambientK) * wall.heatTransferWm2K * exposedArea * 0.1 * dt;
+  room.exteriorSurfaceK = clamp(room.exteriorSurfaceK + (throughWallEnergy - exteriorLoss) / surfaceCapacity, MODEL.ambientK, 1100);
   room.upperK = clamp(room.upperK - qToSurface * 0.72 / Math.max(room.volume * MODEL.airDensityKgM3 * MODEL.airSpecificHeatJkgK * 0.5, 1), MODEL.ambientK - 2, 1800);
   room.lowerK = clamp(room.lowerK - qToSurface * 0.28 / Math.max(room.volume * MODEL.airDensityKgM3 * MODEL.airSpecificHeatJkgK * 0.5, 1), MODEL.ambientK - 2, 1200);
   const fuel = fuelProperties(room);
@@ -284,16 +291,29 @@ export function applyWaterPulse(sim, litersPerMinute, targetId = sim.selectedRoo
   const waterKg = appliedLiters;
   const latentHeatJkg = 2.26e6;
   const sensibleHeatJkgK = 4180;
-  const contactFraction = external ? 0.22 : 0.48;
+  const contactFraction = external ? 0.36 : 0.58;
   const evaporatedKg = Math.min(waterKg * contactFraction, room.hrrW > 0 ? waterKg * 0.7 : waterKg * 0.38);
-  const removedHeat = evaporatedKg * (latentHeatJkg + sensibleHeatJkgK * Math.max(0, (room.upperK + room.lowerK) / 2 - 373));
+  const gasEvaporationKg = external ? evaporatedKg * 0.08 : evaporatedKg * 0.85;
+  const removedGasHeat = gasEvaporationKg * (latentHeatJkg + sensibleHeatJkgK * Math.max(0, (room.upperK + room.lowerK) / 2 - 373));
+  const roomSurfaceWaterKg = external ? waterKg * 0.1 : waterKg - gasEvaporationKg;
+  const exposedSurfaceWaterKg = external ? waterKg - roomSurfaceWaterKg : 0;
+  const surfaceTemperature = external ? room.exteriorSurfaceK : room.surfaceK;
+  const surfaceHeat = roomSurfaceWaterKg * sensibleHeatJkgK * Math.max(0, surfaceTemperature - 293);
   const roomHeatCapacity = room.volume * MODEL.airDensityKgM3 * MODEL.airSpecificHeatJkgK;
   const surfaceHeatCapacity = Math.max(wallProperties(room).effectiveHeatCapacityJm2K * Math.max(room.w * room.h * 2, 8), 20_000);
-  room.upperK = clamp(room.upperK - removedHeat * 0.72 / Math.max(roomHeatCapacity * 0.5, 1), MODEL.ambientK, 1800);
-  room.lowerK = clamp(room.lowerK - removedHeat * 0.28 / Math.max(roomHeatCapacity * 0.5, 1), MODEL.ambientK, 1200);
-  room.surfaceK = clamp(room.surfaceK - (waterKg - evaporatedKg) * sensibleHeatJkgK * Math.max(0, room.surfaceK - 293) / 80 / surfaceHeatCapacity, MODEL.ambientK, 1100);
-  room.waterVapourKg += evaporatedKg;
-  room.waterRetainedKg += waterKg - evaporatedKg;
+  room.upperK = clamp(room.upperK - removedGasHeat * 0.72 / Math.max(roomHeatCapacity * 0.5, 1), MODEL.ambientK, 1800);
+  room.lowerK = clamp(room.lowerK - removedGasHeat * 0.28 / Math.max(roomHeatCapacity * 0.5, 1), MODEL.ambientK, 1200);
+  if (external) {
+    room.exteriorSurfaceK = clamp(room.exteriorSurfaceK - (surfaceHeat + evaporatedKg * latentHeatJkg) / surfaceHeatCapacity, MODEL.ambientK, 1100);
+    room.surfaceK = clamp(room.surfaceK - (surfaceHeat + evaporatedKg * latentHeatJkg) * 0.04 / surfaceHeatCapacity, MODEL.ambientK, 1100);
+    room.exteriorWaterKg += exposedSurfaceWaterKg;
+    room.waterRetainedKg += roomSurfaceWaterKg;
+    room.waterVapourKg += gasEvaporationKg;
+  } else {
+    room.surfaceK = clamp(room.surfaceK - (surfaceHeat + (evaporatedKg - gasEvaporationKg) * latentHeatJkg) / surfaceHeatCapacity, MODEL.ambientK, 1100);
+    room.waterVapourKg += gasEvaporationKg;
+    room.waterRetainedKg += Math.max(0, waterKg - evaporatedKg);
+  }
   sim.waterAppliedL += appliedLiters;
   return { appliedLiters, target: room };
 }
@@ -370,8 +390,10 @@ export function totalState(sim) {
     totals.fuelKg += room.fuelKg;
     totals.hrrW += room.hrrW;
     totals.vapourKg += room.waterVapourKg;
+    totals.retainedWaterKg += room.waterRetainedKg;
+    totals.exteriorWaterKg += room.exteriorWaterKg;
     return totals;
-  }, { smokeKg: 0, oxygenKg: 0, fuelKg: 0, hrrW: 0, vapourKg: 0 });
+  }, { smokeKg: 0, oxygenKg: 0, fuelKg: 0, hrrW: 0, vapourKg: 0, retainedWaterKg: 0, exteriorWaterKg: 0 });
 }
 
 export function flowSummary(sim, roomId = sim.selectedRoomId) {
@@ -383,11 +405,12 @@ export function flowSummary(sim, roomId = sim.selectedRoomId) {
     if (opening.a === roomId) flowM3s < 0 ? inlet += -flowM3s : outlet += flowM3s;
     else if (opening.b === roomId) flowM3s > 0 ? inlet += flowM3s : outlet += -flowM3s;
   }
+  if (sim.fan.enabled && sim.fan.roomId === roomId) inlet += fanSourceFlow(sim);
   return { inlet, outlet, net: inlet - outlet };
 }
 
 export function buildingFlowSummary(sim) {
-  let inlet = 0, outlet = 0;
+  let inlet = sim.fan.enabled ? fanSourceFlow(sim) : 0, outlet = 0;
   for (const { opening, flowM3s } of sim.lastFlows ?? []) {
     if (opening.a === 'outside') flowM3s >= 0 ? inlet += flowM3s : outlet -= flowM3s;
     else if (opening.b === 'outside') flowM3s >= 0 ? outlet += flowM3s : inlet -= flowM3s;

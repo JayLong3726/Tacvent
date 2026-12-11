@@ -25,7 +25,10 @@ export function createRenderer(canvas) {
   }
 
   function roomColor(room) {
-    let color = [38, 48, 44];
+    let color = room.use === 'warehouse' ? [102, 104, 96]
+      : room.use === 'kitchen' || room.use === 'service' ? [105, 101, 87]
+        : room.use === 'living' || room.use === 'bedroom' || room.use === 'circulation' ? [113, 84, 58]
+          : room.use === 'office' || room.use === 'commercial' ? [102, 94, 77] : [98, 91, 77];
     const mix = (target, amount) => {
       color = color.map((component, index) => component * (1 - amount) + target[index] * amount);
     };
@@ -57,6 +60,17 @@ export function createRenderer(canvas) {
     ctx.save();
     ctx.beginPath(); ctx.rect(x + 2, y + 2, w - 4, h - 4); ctx.clip();
     ctx.fillStyle = roomColor(room); ctx.fillRect(x, y, w, h);
+    drawFloorTexture(room, x, y, w, h);
+    if (overlays.thermal) {
+      const heat = clamp((room.upperK - 293) / 650, 0, 0.82);
+      if (heat > 0.01) {
+        const hot = ctx.createRadialGradient(x + w * 0.5, y + h * 0.35, 1, x + w * 0.5, y + h * 0.45, Math.max(w, h) * 0.75);
+        hot.addColorStop(0, `rgba(255,96,39,${heat * 0.44})`);
+        hot.addColorStop(0.58, `rgba(228,92,42,${heat * 0.18})`);
+        hot.addColorStop(1, 'rgba(190,72,38,0)');
+        ctx.fillStyle = hot; ctx.fillRect(x, y, w, h);
+      }
+    }
     const smoke = clamp(room.smokeKg / Math.max(room.volume * 0.012, 0.01) * intensity, 0, 0.86);
     if (overlays.smoke && smoke > 0.01) {
       const depth = clamp(room.layerDepthM / room.height, 0, 0.92);
@@ -80,7 +94,8 @@ export function createRenderer(canvas) {
       ctx.globalAlpha = 1;
     }
     if (room.fireActive && room.hrrW > 5000) {
-      const centerX = x + w * 0.46, centerY = y + h * 0.57;
+      const firePoint = room.firePoint ?? { x: 0.46, y: 0.57 };
+      const centerX = x + w * firePoint.x, centerY = y + h * firePoint.y;
       const flameSize = clamp(Math.sqrt(room.hrrW / 320_000), 0.25, 1.4);
       const flicker = 0.85 + Math.sin(time * 0.017 + room.x) * 0.12;
       const fire = ctx.createRadialGradient(centerX, centerY + h * 0.03, 1, centerX, centerY, Math.max(w, h) * 0.42 * flameSize);
@@ -96,6 +111,47 @@ export function createRenderer(canvas) {
     if (overlays.water && room.waterVapourKg > 0.05) {
       const veil = clamp(room.waterVapourKg / Math.max(room.volume * 0.008, 1), 0, 0.55);
       ctx.fillStyle = `rgba(119,185,225,${veil})`; ctx.fillRect(x, y, w, h);
+    }
+    if (room.exteriorWaterKg > 0.01) {
+      ctx.strokeStyle = `rgba(92,184,231,${clamp(room.exteriorWaterKg / 8, 0.2, 0.9)})`;
+      ctx.lineWidth = 3; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+    }
+    if (overlays.water && room.waterRetainedKg > 0.05) {
+      const damp = ctx.createRadialGradient(x + w * 0.58, y + h * 0.72, 1, x + w * 0.58, y + h * 0.72, Math.max(w, h) * 0.4);
+      damp.addColorStop(0, `rgba(74,157,211,${clamp(room.waterRetainedKg / 16, 0.08, 0.36)})`);
+      damp.addColorStop(1, 'rgba(74,157,211,0)');
+      ctx.fillStyle = damp; ctx.fillRect(x, y, w, h);
+    }
+    ctx.restore();
+  }
+
+  function drawFloorTexture(room, x, y, w, h) {
+    if (w < 35 || h < 30) return;
+    ctx.save();
+    ctx.globalAlpha = 0.16;
+    if (room.material === 'masonry' || room.use === 'service') {
+      ctx.strokeStyle = '#d1c5a5'; ctx.lineWidth = 0.9;
+      const tile = Math.max(24, Math.min(42, w / 8));
+      for (let tx = 0; tx < w; tx += tile) {
+        ctx.beginPath(); ctx.moveTo(x + tx, y); ctx.lineTo(x + tx, y + h); ctx.stroke();
+        const offset = Math.floor(tx / tile) % 2 ? tile / 2 : 0;
+        for (let ty = offset; ty < h; ty += tile) {
+          ctx.beginPath(); ctx.moveTo(x + tx, y + ty); ctx.lineTo(Math.min(x + w, x + tx + tile), y + ty); ctx.stroke();
+        }
+      }
+    } else {
+      ctx.strokeStyle = '#d2ae7b';
+      ctx.lineWidth = 1;
+      const boardHeight = Math.max(28, Math.min(42, h / 8));
+      for (let ty = boardHeight; ty < h; ty += boardHeight) {
+        ctx.beginPath(); ctx.moveTo(x, y + ty); ctx.lineTo(x + w, y + ty); ctx.stroke();
+      }
+      for (let tx = 64; tx < w; tx += 118) {
+        const offset = Math.floor(tx / 118) % 2 ? boardHeight : 0;
+        for (let ty = offset; ty < h; ty += boardHeight * 2) {
+          ctx.beginPath(); ctx.moveTo(x + tx, y + ty); ctx.lineTo(x + tx, Math.min(y + h, y + ty + boardHeight * 3)); ctx.stroke();
+        }
+      }
     }
     ctx.restore();
   }
@@ -115,8 +171,8 @@ export function createRenderer(canvas) {
       positions.set(room.id, { x, y, w, h });
       drawRoomAtmosphere(room, x, y, w, h, time);
       drawFurniture(room, x, y, w, h);
-      ctx.strokeStyle = room.id === sim.selectedRoomId ? '#e5c17a' : '#89958f';
-      ctx.lineWidth = room.id === sim.selectedRoomId ? 3 : 2.2;
+        ctx.strokeStyle = room.id === sim.selectedRoomId ? '#dfc58e' : '#343a35';
+        ctx.lineWidth = room.id === sim.selectedRoomId ? 3 : 6;
       ctx.strokeRect(x, y, w, h);
       const label = room.name;
       ctx.fillStyle = 'rgba(12,18,18,.48)';
@@ -146,41 +202,58 @@ export function createRenderer(canvas) {
     if (sim.fan.enabled) {
       const target = positions.get(sim.fan.roomId);
       if (target) {
-        const fx = target.x + target.w * 0.1, fy = target.y + target.h + 22;
+        const fanPoint = sim.fan.point ?? { x: 0.1, y: 0.9 };
+        const fx = target.x + target.w * fanPoint.x, fy = target.y + target.h * fanPoint.y;
         ctx.save(); ctx.translate(fx, fy); ctx.rotate(Number(sim.fan.angle) * Math.PI / 180);
-        ctx.strokeStyle = '#77ccdb'; ctx.fillStyle = '#1f3539'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-4, 0); ctx.lineTo(22, 0); ctx.stroke();
-        ctx.fillStyle = '#d1e5e5'; ctx.font = '8px "DM Mono",monospace'; ctx.fillText('FAN', -10, 23);
+        ctx.fillStyle = '#162729'; ctx.strokeStyle = '#7cd0da'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.roundRect(-14, -10, 28, 20, 4); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(34, 0); ctx.stroke();
+        ctx.fillStyle = '#d1e5e5'; ctx.font = '8px "DM Mono",monospace'; ctx.fillText('FAN', -10, 20);
         ctx.restore();
       }
     }
+    drawBuildingShell(bounds, ox, oy, unit);
     if (overlays.pressure) drawPressureContours(activeRooms, positions);
+  }
+
+  function drawBuildingShell(bounds, ox, oy, unit) {
+    const x = ox + bounds.minX * unit, y = oy + bounds.minY * unit;
+    const w = (bounds.maxX - bounds.minX) * unit, h = (bounds.maxY - bounds.minY) * unit;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 7;
+    ctx.strokeStyle = '#242925'; ctx.lineWidth = 10; ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+    ctx.strokeStyle = '#b3aa8d'; ctx.lineWidth = 2.2; ctx.strokeRect(x, y, w, h);
   }
 
   function drawFurniture(room, x, y, w, h) {
     if (w < 100 || h < 70) return;
     ctx.save();
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = '#394542';
-    ctx.strokeStyle = '#77837c';
-    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = '#75624d';
+    ctx.strokeStyle = '#c1a782';
+    ctx.lineWidth = 1.1;
     const item = (rx, ry, rw, rh, radius = 2) => {
       ctx.beginPath(); ctx.roundRect(x + w * rx, y + h * ry, w * rw, h * rh, radius); ctx.fill(); ctx.stroke();
     };
     if (room.use === 'living' || room.use === 'apartment') {
-      item(0.08, 0.48, 0.38, 0.22, 4);
-      item(0.53, 0.36, 0.22, 0.19, 3);
-      item(0.14, 0.78, 0.27, 0.1, 3);
+      ctx.fillStyle = '#8b7058'; ctx.strokeStyle = '#c2a887';
+      item(0.04, 0.36, 0.45, 0.34, 8);
+      ctx.fillStyle = '#a18a70';
+      item(0.07, 0.39, 0.18, 0.13, 5); item(0.27, 0.39, 0.18, 0.13, 5);
+      ctx.fillStyle = '#826b50'; item(0.56, 0.35, 0.2, 0.17, 7);
+      ctx.fillStyle = '#9b7955'; item(0.12, 0.78, 0.3, 0.11, 4);
     } else if (room.use === 'bedroom') {
-      item(0.08, 0.12, 0.48, 0.56, 3);
-      item(0.1, 0.14, 0.18, 0.12, 2);
-      item(0.32, 0.14, 0.18, 0.12, 2);
-      item(0.68, 0.16, 0.2, 0.15, 2);
+      ctx.fillStyle = '#70604d'; item(0.07, 0.12, 0.5, 0.59, 5);
+      ctx.fillStyle = '#d0c3a9'; item(0.09, 0.15, 0.46, 0.52, 4);
+      ctx.fillStyle = '#9f8b70'; item(0.11, 0.17, 0.18, 0.14, 4); item(0.34, 0.17, 0.18, 0.14, 4);
+      ctx.fillStyle = '#77644c'; item(0.7, 0.17, 0.2, 0.16, 4);
     } else if (room.use === 'kitchen') {
-      item(0.06, 0.12, 0.88, 0.13, 2);
-      item(0.62, 0.39, 0.27, 0.21, 2);
-      ctx.beginPath(); ctx.arc(x + w * 0.83, y + h * 0.185, 5, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#817866'; item(0.04, 0.1, 0.92, 0.16, 3);
+      ctx.fillStyle = '#9a8d75'; item(0.61, 0.38, 0.28, 0.22, 4);
+      ctx.strokeStyle = '#393a34'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x + w * 0.83, y + h * 0.18, 5, 0, Math.PI * 2); ctx.stroke();
     } else if (room.use === 'circulation' || room.use === 'stair') {
       ctx.strokeStyle = '#85918a';
       for (let i = 0; i < 6; i += 1) {
@@ -355,10 +428,17 @@ export function createRenderer(canvas) {
     if (!layout || !sim) return;
     const w = canvas.clientWidth, h = canvas.clientHeight;
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#202827'; ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(170,183,176,.045)'; ctx.lineWidth = 1;
-    for (let x = 0; x < w; x += 24) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
-    for (let y = 0; y < h; y += 24) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    const ground = ctx.createLinearGradient(0, 0, w, h);
+    ground.addColorStop(0, view === 'plan' ? '#40453b' : '#242b29');
+    ground.addColorStop(0.52, view === 'plan' ? '#353b34' : '#202827');
+    ground.addColorStop(1, view === 'plan' ? '#292f2b' : '#1a2121');
+    ctx.fillStyle = ground; ctx.fillRect(0, 0, w, h);
+    if (view === 'plan') {
+      ctx.strokeStyle = 'rgba(186,178,143,.045)'; ctx.lineWidth = 1;
+      for (let x = 0; x < w; x += 92) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 54, h); ctx.stroke();
+      }
+    }
     if (view === 'plan') drawPlan(time);
     else drawSection(time, view === 'building');
   }
@@ -366,7 +446,10 @@ export function createRenderer(canvas) {
   function hitTest(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left, y = clientY - rect.top;
-    return hitTargets.slice().reverse().find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) ?? null;
+    const hit = hitTargets.slice().reverse().find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
+    if (!hit) return null;
+    if (hit.type === 'room') return { ...hit, nx: clamp((x - hit.x) / hit.w, 0.06, 0.94), ny: clamp((y - hit.y) / hit.h, 0.12, 0.92) };
+    return hit;
   }
 
   resize();

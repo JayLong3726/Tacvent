@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getBuilding } from '../src/buildings.js';
-import { applyWaterPulse, buildingSmokeClearedPercent, captureSmokeBaseline, createSimulation, flowSummary, FUEL_PROPERTIES, MODEL, refreshPressure, selectedCompartment, smokeClearedPercent, smokeFilledPercent, startWaterApplication, stepSimulation, totalState, WALL_PROPERTIES } from '../src/physics.js';
+import { applyWaterPulse, buildingFlowSummary, buildingSmokeClearedPercent, captureSmokeBaseline, createSimulation, flowSummary, FUEL_PROPERTIES, MODEL, refreshPressure, selectedCompartment, smokeClearedPercent, smokeFilledPercent, startWaterApplication, stepSimulation, totalState, WALL_PROPERTIES } from '../src/physics.js';
 
 test('building catalog provides floors, positive room volumes and connected openings', () => {
   for (const id of ['semi', 'bungalow', 'terrace', 'hmo', 'office', 'commercial', 'apartment', 'warehouse', 'basement']) {
@@ -103,6 +103,25 @@ test('water application is distributed over simulation steps', () => {
   assert.ok(sim.waterAppliedL > 0 && sim.waterAppliedL < 12);
 });
 
+test('external water cools the exposed face with a smaller interior gas-temperature effect', () => {
+  const internal = createSimulation(getBuilding('bungalow'));
+  const external = createSimulation(getBuilding('bungalow'));
+  const internalRoom = selectedCompartment(internal);
+  const externalRoom = selectedCompartment(external);
+  for (const room of [internalRoom, externalRoom]) {
+    room.upperK = 700;
+    room.lowerK = 500;
+    room.surfaceK = 500;
+    room.exteriorSurfaceK = 500;
+    room.fireActive = false;
+  }
+  applyWaterPulse(internal, 240, internalRoom.id, false);
+  applyWaterPulse(external, 240, externalRoom.id, true);
+  assert.ok(internalRoom.upperK < externalRoom.upperK);
+  assert.ok(externalRoom.exteriorSurfaceK < 500);
+  assert.ok(externalRoom.waterVapourKg < internalRoom.waterVapourKg);
+});
+
 test('fan angle and stand-off reduce the illustrative source pressure', () => {
   const sim = createSimulation(getBuilding('bungalow'));
   sim.fan.enabled = true;
@@ -117,6 +136,25 @@ test('fan angle and stand-off reduce the illustrative source pressure', () => {
   refreshPressure(sim);
   const offset = sim.compartments.find((room) => room.id === 'living-0').pressurePa;
   assert.ok(aligned > offset);
+});
+
+test('openings carry a pressure-driven fan flow and closing them changes the path', () => {
+  const sim = createSimulation(getBuilding('bungalow'));
+  sim.fan.enabled = true;
+  sim.fan.roomId = 'living-0';
+  const exhaust = sim.openings.find((opening) => opening.id === 'win-front-0');
+  exhaust.open = true;
+  refreshPressure(sim);
+  const openFlow = Math.abs(sim.lastFlows.find((item) => item.opening.id === exhaust.id).flowM3s);
+  const buildingFlow = buildingFlowSummary(sim);
+  assert.ok(buildingFlow.inlet > 0);
+  assert.ok(Math.abs(buildingFlow.inlet - buildingFlow.outlet) < 0.1);
+  assert.ok(flowSummary(sim, 'living-0').inlet > 0);
+  exhaust.open = false;
+  refreshPressure(sim);
+  const closedFlow = Math.abs(sim.lastFlows.find((item) => item.opening.id === exhaust.id).flowM3s);
+  assert.ok(openFlow > closedFlow * 5);
+  assert.ok(sim.compartments.find((room) => room.id === 'living-0').pressurePa > 0);
 });
 
 test('pressure network remains finite for fan and wind operating together', () => {

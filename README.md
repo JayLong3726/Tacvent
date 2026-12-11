@@ -18,6 +18,7 @@ Open port 5173 in the Codespaces Ports panel. Run the focused model tests with `
 - Compartment oxygen, fuel, heat release, soot, water-vapour, retained-water, surface-temperature and smoke-layer state; illustrative fuel and wall property sets for upholstery, textiles, timber, plastics, plasterboard, masonry and glazing.
 - Plan, selected-floor section and building-wide section; animated smoke gradients, airflow tracer particles, thermal/oxygen/pressure/water-vapour and surface-temperature overlays.
 - Start/pause, reset, speed, opening controls, fan source, ignition, three-second water pulses, selectable room/building smoke baselines, room and building-wide measurements, graph and event history.
+- Direct fire and fan placement inside any visible compartment on the floor plan; interactive doors/windows report the current pressure-driven opening flow.
 
 The model is deliberately separated from canvas rendering (`src/physics.js`, `src/render.js`). Layout definitions are data assembled in `src/buildings.js`.
 

@@ -1,11 +1,11 @@
 import { BUILDINGS, getBuilding } from './buildings.js';
-import { buildingFlowSummary, buildingSmokeClearedPercent, captureSmokeBaseline, createSimulation, flowSummary, MODEL, refreshPressure, selectedCompartment, smokeClearedPercent, smokeFilledPercent, startWaterApplication, stepSimulation, totalState } from './physics.js';
+import { buildingFlowSummary, buildingSmokeClearedPercent, captureSmokeBaseline, createSimulation, flowSummary, fanSourceFlow, MODEL, refreshPressure, selectedCompartment, smokeClearedPercent, smokeFilledPercent, startWaterApplication, stepSimulation, totalState } from './physics.js';
 import { createRenderer } from './render.js';
 
 const $ = (selector) => document.querySelector(selector);
 const canvas = $('#simulation-canvas');
 const renderer = createRenderer(canvas);
-const state = { buildingId: BUILDINGS[0].id, layout: null, sim: null, view: 'plan', floor: 0, speed: 1, visualIntensity: 1, overlays: { smoke: true, airflow: true, thermal: false, pressure: false, oxygen: false, water: false, tic: false }, frame: 0, lastFrame: 0, accumulator: 0, lastUi: 0, log: [] };
+const state = { buildingId: BUILDINGS[0].id, layout: null, sim: null, view: 'plan', floor: 0, placementMode: 'select', speed: 1, visualIntensity: 1, overlays: { smoke: true, airflow: true, thermal: false, pressure: false, oxygen: false, water: false, tic: false }, frame: 0, lastFrame: 0, accumulator: 0, lastUi: 0, log: [] };
 const phaseCopy = {
   1: 'Phase labels are retained as a training selector only. Service-specific procedures have not been supplied and are not encoded.',
   2: 'Phase labels are retained as a training selector only. Service-specific procedures have not been supplied and are not encoded.',
@@ -31,6 +31,7 @@ function loadBuilding(id, log = true) {
   state.buildingId = id;
   state.layout = getBuilding(id);
   state.floor = 0;
+  state.placementMode = 'select';
   state.speed = 1;
   state.sim = createSimulation(state.layout);
   $('#run-label').textContent = 'START';
@@ -50,6 +51,7 @@ function loadBuilding(id, log = true) {
   $('#wind-direction').value = '0';
   $('#water-rate').value = '0';
   $('#water-readout').textContent = '0 L/min';
+  document.querySelectorAll('[data-placement]').forEach((item) => item.classList.toggle('active', item.dataset.placement === 'select'));
   refreshPressure(state.sim);
   populateFloors();
   populateRoomSelectors();
@@ -74,7 +76,13 @@ function populateRoomSelectors() {
 
 function populateOpeningList() {
   const openings = state.sim.openings.filter((item) => item.type === 'door' || item.type === 'window');
-  $('#opening-list').innerHTML = openings.slice(0, 7).map((opening) => `<div class="opening-row"><span>${opening.label}</span><button data-opening="${opening.id}" class="${opening.open ? 'open' : ''}">${opening.open ? 'OPEN' : 'CLOSED'}</button></div>`).join('');
+  $('#opening-list').innerHTML = openings.map((opening) => {
+    const flow = state.sim.lastFlows.find((item) => item.opening.id === opening.id)?.flowM3s ?? 0;
+    const boundary = opening.a === 'outside' || opening.b === 'outside';
+    const intoBuilding = opening.a === 'outside' ? flow > 0 : opening.b === 'outside' ? flow < 0 : false;
+    const flowText = `${boundary ? intoBuilding ? 'IN' : 'OUT' : flow >= 0 ? 'A→B' : 'B→A'} ${Math.abs(flow).toFixed(2)} m³/s`;
+    return `<div class="opening-row"><span>${opening.label}<small>${flowText}</small></span><button data-opening="${opening.id}" class="${opening.open ? 'open' : ''}">${opening.open ? 'OPEN' : 'CLOSED'}</button></div>`;
+  }).join('');
   $('#opening-list').querySelectorAll('[data-opening]').forEach((button) => button.addEventListener('click', () => toggleOpening(button.dataset.opening)));
 }
 
@@ -98,6 +106,12 @@ function updateCanvas() {
   $('#view-title').textContent = state.view === 'plan'
     ? `${state.layout.floors[state.floor]?.name.toUpperCase()} · TACTICAL PLAN`
     : state.view === 'section' ? `${selectedRoom().name.toUpperCase()} · VERTICAL SECTION` : 'BUILDING-WIDE VERTICAL SECTION';
+  const hints = {
+    select: 'Select a room · Click a door or window to open / close it',
+    fire: 'PLACE FIRE · Click inside a room to position and ignite it',
+    fan: 'PLACE FAN · Click inside a room to position the fan inlet'
+  };
+  $('#canvas-hint').textContent = state.view === 'plan' ? hints[state.placementMode] : 'Switch to PLAN to place equipment or adjust openings';
 }
 
 function updateMeasurements() {
@@ -114,6 +128,7 @@ function updateMeasurements() {
   $('#measure-hrr').textContent = `${(room.hrrW / 1e6).toFixed(2)} MW`;
   $('#measure-surface').textContent = `${Math.round(room.surfaceK - 273.15)} °C`;
   $('#measure-vapour').textContent = `${room.waterVapourKg.toFixed(2)} kg`;
+  $('#measure-water-retained').textContent = `${room.waterRetainedKg.toFixed(1)} / ${room.exteriorWaterKg.toFixed(1)} kg`;
   $('#measure-filled').textContent = `${smokeFilledPercent(room).toFixed(0)} %`;
   const cleared = smokeClearedPercent(state.sim, room);
   $('#measure-cleared').textContent = cleared === null ? 'Set baseline' : `${cleared.toFixed(0)} %`;
@@ -141,17 +156,22 @@ function updateMeasurements() {
   $('#fire-status').textContent = room.fuelKg <= 0 ? 'FUEL SPENT' : room.fireActive && room.hrrW > 0 ? 'BURNING' : room.fireActive ? 'O₂ LIMITED' : 'NO FIRE';
   $('#fire-status').classList.toggle('off', !room.fireActive || room.fuelKg <= 0);
   $('#fire-toggle').checked = room.fireActive;
+  const firePosition = room.firePoint ? `Fire position · ${room.name} · ${(room.firePoint.x * 100).toFixed(0)}%, ${(room.firePoint.y * 100).toFixed(0)}%` : 'No fire in selected compartment';
+  $('#fire-location').textContent = firePosition;
   $('#sim-time').textContent = formatTime(state.sim.elapsedSeconds);
   $('#clock-readout').textContent = formatTime(state.sim.elapsedSeconds);
   $('#time-progress').style.width = `${(state.sim.elapsedSeconds % 600) / 6}%`;
   const fanOn = state.sim.fan.enabled;
   $('#fan-status').textContent = fanOn ? 'Forced inlet active' : 'Fan off';
+  const fanRoom = state.layout.rooms.find((item) => item.id === state.sim.fan.roomId);
+  const fanPoint = state.sim.fan.point;
+  $('#fan-position').textContent = fanOn && fanRoom && fanPoint
+    ? `Position · ${fanRoom.name} · ${(fanPoint.x * 100).toFixed(0)}%, ${(fanPoint.y * 100).toFixed(0)}% in room`
+    : 'Place the fan on the plan with PLACE FAN.';
   const totals = building;
-  const fanEstimate = (1.4 + state.sim.fan.setting / 100 * 2.4)
-    * Math.max(0.35, Math.cos(state.sim.fan.angle * Math.PI / 180))
-    / (1 + state.sim.fan.distanceM * 0.09);
+  const fanEstimate = fanSourceFlow(state.sim);
   $('#fan-effect').textContent = fanOn
-    ? `Approx. ${fanEstimate.toFixed(1)} m³/s source · ${totals.smokeKg.toFixed(2)} kg smoke in building`
+    ? `Illustrative ${fanEstimate.toFixed(1)} m³/s inlet source · ${state.layout.rooms.find((item) => item.id === state.sim.fan.roomId)?.name ?? 'compartment'}`
     : 'No powered inlet. Openings and wind drive exchange.';
   drawChart();
   updateCanvas();
@@ -215,6 +235,11 @@ $('#floor-select').addEventListener('change', (event) => {
   updateEverything();
 });
 $('#fan-room').addEventListener('change', (event) => { state.sim.fan.roomId = event.target.value; updateEverything(); });
+document.querySelectorAll('[data-placement]').forEach((button) => button.addEventListener('click', () => {
+  state.placementMode = button.dataset.placement;
+  document.querySelectorAll('[data-placement]').forEach((item) => item.classList.toggle('active', item === button));
+  updateCanvas();
+}));
 $('#speed-select').addEventListener('change', (event) => { state.speed = Number(event.target.value); });
 $('#run-button').addEventListener('click', () => {
   state.sim.paused = !state.sim.paused;
@@ -228,6 +253,7 @@ $('#reset-button').addEventListener('click', () => loadBuilding(state.buildingId
 $('#fire-toggle').addEventListener('change', (event) => {
   const room = selectedRoom(); room.fireActive = event.target.checked;
   if (room.fireActive && room.fuelKg > 0) {
+    room.firePoint ??= { x: 0.46, y: 0.57 };
     room.upperK = Math.max(room.upperK, 365);
     room.surfaceK = Math.max(room.surfaceK, 315);
     room.hrrW = Math.max(room.hrrW, 120_000);
@@ -238,6 +264,7 @@ $('#ignite-button').addEventListener('click', () => {
   const room = selectedRoom();
   if (room.fuelKg <= 0) { addLog(`${room.name}: no available fuel to ignite.`); return; }
   room.fireActive = true;
+  room.firePoint ??= { x: 0.46, y: 0.57 };
   room.upperK = Math.max(room.upperK, 410);
   room.lowerK = Math.max(room.lowerK, 315);
   room.surfaceK = Math.max(room.surfaceK, 325);
@@ -277,7 +304,7 @@ $('#apply-water').addEventListener('click', () => {
   const external = $('#water-target').value === 'external';
   const result = startWaterApplication(state.sim, rate, state.sim.selectedRoomId, external);
   if (!result) return;
-  addLog(`${result.scheduledLiters.toFixed(1)} L water application started ${external ? 'externally at' : 'within'} ${result.target.name} over 3 s.`);
+  addLog(`${result.scheduledLiters.toFixed(1)} L ${external ? 'external surface-cooling' : 'internal gas/surface'} application scheduled for ${result.target.name} over 3 s of simulation time.`);
   updateEverything();
 });
 $('#visual-intensity').addEventListener('input', (event) => {
@@ -313,10 +340,44 @@ $('#fullscreen-button').addEventListener('click', async () => {
 canvas.addEventListener('click', (event) => {
   const hit = renderer.hitTest(event.clientX, event.clientY);
   if (!hit) return;
+  if (state.placementMode !== 'select') {
+    if (state.view !== 'plan' || hit.type !== 'room') return;
+    const room = state.sim.compartments.find((item) => item.id === hit.id);
+    if (!room) return;
+    state.sim.selectedRoomId = room.id;
+    state.floor = room.floor;
+    $('#floor-select').value = String(room.floor);
+    if (state.placementMode === 'fire') {
+      room.firePoint = { x: hit.nx, y: hit.ny };
+      room.fireActive = true;
+      if (room.hrrW <= 0) {
+        room.upperK = Math.max(room.upperK, 365);
+        room.lowerK = Math.max(room.lowerK, 305);
+        room.surfaceK = Math.max(room.surfaceK, 310);
+        room.hrrW = 120_000;
+      }
+      $('#fire-toggle').checked = true;
+      addLog(`Fire positioned and ignited in ${room.name}.`);
+    } else {
+      state.sim.fan.roomId = room.id;
+      state.sim.fan.point = { x: hit.nx, y: hit.ny };
+      state.sim.fan.enabled = true;
+      $('#fan-room').value = room.id;
+      $('#fan-toggle').checked = true;
+      refreshPressure(state.sim);
+      addLog(`Fan positioned in ${room.name}.`);
+    }
+    state.placementMode = 'select';
+    document.querySelectorAll('[data-placement]').forEach((item) => item.classList.toggle('active', item.dataset.placement === 'select'));
+    updateEverything();
+    return;
+  }
   if (hit.type === 'room') {
     state.sim.selectedRoomId = hit.id;
     state.floor = state.sim.compartments.find((r) => r.id === hit.id).floor;
     $('#floor-select').value = String(state.floor);
+    const fireTool = document.querySelector('[data-placement="fire"]');
+    if (fireTool) fireTool.title = `Place fire in ${selectedRoom().name}`;
     updateEverything();
   } else if (hit.type === 'opening') toggleOpening(hit.id);
 });
